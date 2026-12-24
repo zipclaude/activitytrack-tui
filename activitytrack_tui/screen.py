@@ -179,7 +179,12 @@ class Screen:
 
     def _sync_loop(self):
         while not self._stop:
-            self._sync_once(self._sync_wanted.wait(1.0))
+            try:
+                self._sync_once(self._sync_wanted.wait(1.0))
+            except Exception:
+                # the data locked for too long, before a sync: the thread stays, or none would come any more
+                log.exception("sync")
+                time.sleep(1)
 
     def _sync_once(self, asked):
         """One turn of the sync thread: a sync when asked or due, unless waiting after a failure."""
@@ -198,6 +203,9 @@ class Screen:
                 self.sync_state, self.sync_detail = self.app.runner.run(full=asked)
                 # the server's announcement came with it: checked here, in the thread that has the data
                 self.news = self._news()
+            except Exception as e:
+                log.exception("sync")
+                self.sync_state, self.sync_detail = "failed", f"{type(e).__name__}: {e}"
             finally:
                 # this thread's connection
                 self.app.store.close()
@@ -412,8 +420,10 @@ class Screen:
             self._act(rec, action[1], action[2])
             return
         if kind == "describe":
-            text = self.prompt(_("Descrizione"), rec.get("activity") or "")
-            if text is not None:
+            shown = rec.get("activity") or ""
+            text = self.prompt(_("Descrizione"), shown)
+            # left as it was: not written over what another device changed meanwhile
+            if text is not None and text != shown.strip():
                 app.work.edit(rec["uid"], activity=text)
         elif kind == "client":
             client = self.pick_client()

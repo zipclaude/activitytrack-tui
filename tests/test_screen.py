@@ -248,6 +248,40 @@ class ScreenTest(unittest.TestCase):
         seconds(1)
         self.assertEqual(len(runner.calls), 12)
 
+    def test_a_sync_that_breaks_is_a_failure_shown_and_tried_again(self):
+        """activitytrack/activitytrack#199: the thread ended, and no sync came any more."""
+        app, sc = self.app, self.screen
+        app.store.set_state("account", Account("https://127.0.0.1:1", None, "d", "u", "n", "p", "o").to_json())
+        runs = []
+
+        def run(full=True):
+            runs.append(full)
+            raise sqlite3.OperationalError("database is locked")
+        app.runner = mock.Mock(run=run)
+        now = [0.0]
+        sc.clock = lambda: now[0]
+        with self.assertLogs("activitytrack_tui.screen", "ERROR"):
+            for _i in range(31):
+                sc._sync_once(False)
+                now[0] += 1
+        self.assertEqual(len(runs), 2)
+        self.assertEqual((sc.sync_state, sc.sync_detail), ("failed", "OperationalError: database is locked"))
+
+    def test_the_sync_thread_outlives_an_error(self):
+        sc = self.screen
+        turns = []
+
+        def once(_asked):
+            turns.append(1)
+            if len(turns) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            sc._stop = True
+        sc._sync_once = once
+        sc._sync_wanted.set()
+        with mock.patch.object(S.time, "sleep"), self.assertLogs("activitytrack_tui.screen", "ERROR"):
+            sc._sync_loop()
+        self.assertEqual(len(turns), 2)
+
     def test_a_menu_takes_ascii_digits_only(self):
         self.popup("²", "2")
         self.assertEqual(self.screen.menu("T", ["a", "b"]), 1)
@@ -330,6 +364,17 @@ class FlowsTest(ScreenTest):
         from activitytrack.work import StartRequest
         self.app.store.write("client", "c", {"name": "Acme", "archived": False}, 1)
         return self.app.work.start(StartRequest(client="c", activity="Rete", **kw))
+
+    def test_a_description_left_as_it_was_is_not_written(self):
+        uid = self.start()
+        row = mock.Mock(record=self.app.work.entry(uid))
+        # changed elsewhere while the line was open
+        self.app.work.edit(uid, activity="Dal telefono")
+        self.answers(prompts=["Rete", "Mia"])
+        self.screen._do(("describe",), row)
+        self.assertEqual(self.app.work.entry(uid)["activity"], "Dal telefono")
+        self.screen._do(("describe",), row)
+        self.assertEqual(self.app.work.entry(uid)["activity"], "Mia")
 
     def test_travel_from_work_asks_and_yes_closes_the_activity(self):
         uid = self.start()
